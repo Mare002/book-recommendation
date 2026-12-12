@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Book recommender</title>
+<style>
+  :root {
+    --bg: #f7f4ee; --card: #fffdf9; --ink: #1f1d1a; --muted: #6b655c; --line: #e3ddd2;
+    --accent: #7a3e2b; --accent-soft: #f1e3dc; --pop: #3d5a6c; --pop-soft: #dfe8ee;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 20px 80px; }
+  h1 { font: 600 2rem/1.2 Georgia, "Times New Roman", serif; margin: 0 0 6px; }
+  .sub { color: var(--muted); margin: 0 0 28px; }
+  .search { position: relative; }
+  input[type=search] {
+    width: 100%; padding: 14px 16px; font-size: 1.05rem; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--card); color: var(--ink); outline: none;
+  }
+  input[type=search]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  #suggestions {
+    position: absolute; z-index: 10; left: 0; right: 0; top: calc(100% + 4px); margin: 0;
+    padding: 4px; list-style: none; background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.08); max-height: 360px; overflow: auto;
+  }
+  #suggestions:empty { display: none; }
+  #suggestions li { padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+  #suggestions li[aria-selected=true], #suggestions li:hover { background: var(--accent-soft); }
+  #suggestions .none { color: var(--muted); cursor: default; background: none !important; }
+  .meta { color: var(--muted); font-size: .88rem; }
+  #status { color: var(--muted); margin: 20px 0 0; min-height: 1.5em; }
+  #status.error { color: #a12; }
+  .chosen {
+    display: flex; gap: 16px; align-items: center; margin: 28px 0 8px; padding: 16px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  }
+  .chosen h2 { font: 600 1.25rem/1.3 Georgia, serif; margin: 0; }
+  .note { font-size: .9rem; color: var(--muted); margin: 10px 2px 18px; }
+  ol#results { list-style: none; margin: 0; padding: 0; }
+  ol#results li {
+    display: flex; gap: 14px; align-items: center; padding: 12px 8px;
+    border-bottom: 1px solid var(--line); cursor: pointer; border-radius: 8px;
+  }
+  ol#results li:hover { background: var(--card); }
+  .rank { width: 1.6em; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .cover {
+    flex: none; width: 44px; height: 64px; border-radius: 4px; display: grid; place-items: center;
+    color: #fff; font: 600 1.1rem Georgia, serif; overflow: hidden;
+  }
+  .chosen .cover { width: 60px; height: 88px; font-size: 1.5rem; }
+  .cover img { width: 100%; height: 100%; object-fit: cover; }
+  .body { flex: 1; min-width: 0; }
+  .title { font-weight: 600; }
+  .badge {
+    flex: none; font-size: .75rem; padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+  }
+  .badge.similar_readers { background: var(--accent-soft); color: var(--accent); }
+  .badge.popular { background: var(--pop-soft); color: var(--pop); }
+  footer { margin-top: 40px; color: var(--muted); font-size: .8rem; }
+  @media (max-width: 520px) {  /* phones: badge goes under the text instead of beside it */
+    main { padding-top: 28px; }
+    h1 { font-size: 1.6rem; }
+    ol#results li { display: grid; grid-template-columns: auto auto 1fr; column-gap: 12px; }
+    ol#results li .badge { grid-column: 3; justify-self: start; margin-top: 4px; }
+    ol#results li .rank, ol#results li .cover { grid-row: span 2; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Find your next book</h1>
+  <p class="sub">Type a book you liked. You get books its readers also rated highly.</p>
+
+  <div class="search">
+    <input id="q" type="search" placeholder="e.g. The Fellowship of the Ring" autocomplete="off"
+           role="combobox" aria-expanded="false" aria-controls="suggestions"
+           aria-label="Search for a book by title or author">
+    <ul id="suggestions" role="listbox"></ul>
+  </div>
+
+  <p id="status" role="status"></p>
+  <section id="picked" hidden>
+    <div class="chosen" id="chosen"></div>
+    <p class="note" id="note"></p>
+    <ol id="results"></ol>
+  </section>
+  <footer id="footer"></footer>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const q = $("q"), list = $("suggestions"), statusEl = $("status");
+let suggestions = [], active = -1, searchSeq = 0, timer;
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+}
+
+async function api(path) {
+  const res = await fetch(path);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+function meta(book) {
+  const parts = [book.author, book.year];
+  if (book.avg_rating !== null) parts.push(`★ ${book.avg_rating.toFixed(1)} (${book.n_ratings} ratings)`);
+  return parts.filter(Boolean).join(" · ");
+}
+
+// Old Amazon cover links mostly fail: show a coloured tile until the real image loads.
+function cover(book) {
+  let hash = 0;
+  for (const ch of book.work_id) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
+  const tile = el("div", { className: "cover", textContent: (book.title || "?").trim()[0] });
+  tile.style.background = `hsl(${hash} 35% 42%)`;
+  if (book.image_url) {
+    const img = new Image();
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    img.onload = () => { if (img.naturalWidth > 1) { tile.textContent = ""; tile.append(img); } };
+    img.src = book.image_url.replace(/^http:/, "https:");
+  }
+  return tile;
+}
+
+function showSuggestions(items, query) {
+  suggestions = items; active = -1;
+  list.replaceChildren(...(items.length ? items.map((b, i) => {
+    const li = el("li", { role: "option", id: `opt-${i}` },
+      el("div", { className: "title", textContent: b.title }),
+      el("div", { className: "meta", textContent: meta(b) }));
+    li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(b); });
+    return li;
+  }) : [el("li", { className: "none", textContent: `No book matches “${query}”` })]));
+  q.setAttribute("aria-expanded", String(items.length > 0));
+}
+
+function hideSuggestions() { list.replaceChildren(); q.setAttribute("aria-expanded", "false"); }
+
+function highlight(i) {
+  active = i;
+  [...list.children].forEach((li, j) => li.setAttribute("aria-selected", String(j === i)));
+  if (i >= 0) { q.setAttribute("aria-activedescendant", `opt-${i}`); list.children[i].scrollIntoView({ block: "nearest" }); }
+}
+
+q.addEventListener("input", () => {
+  clearTimeout(timer);
+  const text = q.value.trim();
+  if (text.length < 2) return hideSuggestions();
+  timer = setTimeout(async () => {
+    const seq = ++searchSeq;  // ignore answers that arrive after a newer query
+    try {
+      const items = await api(`/search?q=${encodeURIComponent(text)}&limit=8`);
+      if (seq === searchSeq) showSuggestions(items, text);
+    } catch (err) { setStatus(err.message, true); }
+  }, 150);
+});
+
+q.addEventListener("keydown", (e) => {
+  if (!suggestions.length || !list.children.length) return;
+  if (e.key === "ArrowDown") { e.preventDefault(); highlight(Math.min(active + 1, suggestions.length - 1)); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); highlight(Math.max(active - 1, 0)); }
+  else if (e.key === "Enter") { e.preventDefault(); pick(suggestions[Math.max(active, 0)]); }
+  else if (e.key === "Escape") hideSuggestions();
+});
+q.addEventListener("blur", () => setTimeout(hideSuggestions, 100));
+
+function setStatus(text, isError = false) {
+  statusEl.textContent = text;
+  statusEl.className = isError ? "error" : "";
+}
+
+function pick(book) {
+  hideSuggestions();
+  q.value = book.title;
+  location.hash = book.work_id;  // shareable link; hashchange loads the list
+}
+
+const NOTES = {
+  similar_readers: "Ranked by how similarly readers rated both books.",
+  mixed: "Readers of this book point to only a few others, so the list is completed with popular books.",
+  popular: "Too few readers rated this book to find similar ones, so these are popular, highly rated books.",
+};
+
+async function load(workId) {
+  setStatus("Loading…");
+  try {
+    const data = await api(`/recommendations/${encodeURIComponent(workId)}?n=10`);
+    const b = data.book;
+    q.value = b.title;  // also right when the page is opened from a shared link
+    hideSuggestions();
+    $("chosen").replaceChildren(cover(b), el("div", {},
+      el("div", { className: "meta", textContent: "Because you liked" }),
+      el("h2", { textContent: b.title }),
+      el("div", { className: "meta", textContent: meta(b) })));
+    $("note").textContent = NOTES[data.source];
+    $("results").replaceChildren(...data.recommendations.map((r, i) => {
+      const why = r.reason === "popular" ? "Popular"
+        : `${r.co_raters} shared reader${r.co_raters === 1 ? "" : "s"}`;
+      const li = el("li", { title: "Show recommendations for this book" },
+        el("span", { className: "rank", textContent: i + 1 }), cover(r),
+        el("div", { className: "body" },
+          el("div", { className: "title", textContent: r.title }),
+          el("div", { className: "meta", textContent: meta(r) })),
+        el("span", { className: `badge ${r.reason}`, textContent: why }));
+      li.addEventListener("click", () => { q.value = r.title; location.hash = r.work_id; window.scrollTo(0, 0); });
+      return li;
+    }));
+    $("picked").hidden = false;
+    setStatus("");
+    $("footer").textContent = `Model ${data.model_version}`;
+  } catch (err) {
+    $("picked").hidden = true;
+    setStatus(`Could not load recommendations: ${err.message}`, true);
+  }
+}
+
+window.addEventListener("hashchange", () => location.hash.length > 1 && load(location.hash.slice(1)));
+if (location.hash.length > 1) load(location.hash.slice(1));
+q.focus();
+</script>
+</body>
+</html>
