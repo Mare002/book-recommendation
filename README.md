@@ -24,6 +24,8 @@ python -m bookrec pipeline        # stiahne dáta z Kaggle, vyčistí ich a natr
 python -m bookrec serve           # http://127.0.0.1:8000
 ```
 
+Príkazy spúšťaj z koreňa repozitára s aktivovaným `.venv` (v novom okne treba znova `.venv\Scripts\activate`). Bez neho Python hlási `No module named bookrec` alebo chýbajúce balíky.
+
 Na stiahnutie z Kaggle netreba účet ani token. Ak už máš zip z Kaggle, nastav `BOOKREC_SRC_KAGGLE=cesta/k/archive.zip` a nič sa nesťahuje.
 
 Testy: `pytest`
